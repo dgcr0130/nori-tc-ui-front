@@ -10,4 +10,5 @@ export default defineConfig({
   reporter: 'list',
   outputDir: './test-results/ai-widget',
   use: { browserName: 'chromium', headless: true, trace: 'retain-on-failure', screenshot: 'only-on-failure' },
+  projects: [{ name: 'widget-legacy' }, { name: 'widget-candidate' }],
 })

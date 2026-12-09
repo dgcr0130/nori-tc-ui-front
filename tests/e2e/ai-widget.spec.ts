@@ -2,7 +2,7 @@ import { expect, test } from '@playwright/test'
 import { createServer } from 'node:http'
 import { readFile } from 'node:fs/promises'
 import { resolve, extname } from 'node:path'
-import { widgetBytes, widgetSha256 } from './ai-widget-asset'
+import { packagedWidget } from './ai-widget-asset'
 import { createHash } from 'node:crypto'
 
 test.use({ locale: 'ko-KR' })
@@ -10,10 +10,11 @@ test.use({ locale: 'ko-KR' })
 interface CspViolation { directive: string; blockedURI: string; sourceFile: string }
 
 test('운영 CSP 아래 로그인 전후 태그 하나와 쿠키 연결을 유지한다', async ({ page, context }, testInfo) => {
+  test.skip(!['widget-legacy', 'widget-candidate'].includes(testInfo.project.name), '위젯 배포 자산 시험 프로젝트에서 실행합니다.')
+  const { bytes, dist: root, version, sha256 } = packagedWidget(testInfo.project.name === 'widget-legacy')
   const nginx = await readFile(resolve('deploy/docker/nginx.conf'), 'utf8')
   const csp = /add_header Content-Security-Policy "([^"]+)" always;/.exec(nginx)?.[1]
   if (!csp) throw new Error('운영 CSP를 찾을 수 없습니다.')
-  const root = resolve('dist')
   const errors: string[] = []
   const assetRequests: URL[] = []
   // 개발 서버의 refresh 인라인 스크립트 대신 실제 배포 HTML과 자산에 운영 CSP를 적용한다.
@@ -25,7 +26,7 @@ test('운영 CSP 아래 로그인 전후 태그 하나와 쿠키 연결을 유�
       if (path === '/api/ai/assets/widget.js') {
         assetRequests.push(url)
         response.setHeader('Content-Type', 'application/javascript')
-        response.end(widgetBytes)
+        response.end(bytes)
         return
       }
       const asset = path.startsWith('/assets/')
@@ -91,10 +92,14 @@ test('운영 CSP 아래 로그인 전후 태그 하나와 쿠키 연결을 유�
       if (path.startsWith('/api/dlq/')) return expired ? json(401, { success: false }) : json(200, success([]))
       return json(200, success({ items: [], offset: 0, limit: 50, count: 0 }))
     })
+    const downloadedWidget = page.waitForResponse(response => new URL(response.url()).pathname === '/api/ai/assets/widget.js')
     await page.goto(origin + '/login')
+    const widgetAsset = await downloadedWidget
+    expect(widgetAsset.ok()).toBe(true)
+    expect(createHash('sha256').update(await widgetAsset.body()).digest('hex')).toBe(sha256)
     const widget = page.locator('nori-ai-widget')
     await expect(widget).toHaveCount(1)
-    await expect.poll(() => widget.evaluate(element => Reflect.get(element, 'integrationVersion'))).toBe('1.0.6')
+    await expect.poll(() => widget.evaluate(element => Reflect.get(element, 'integrationVersion'))).toBe(version)
     await page.getByRole('button', { name: 'AI 대화 열기', exact: true }).click()
     await expect(widget).toContainText('로그인이 필요합니다.')
     await page.getByRole('button', { name: 'AI 대화 최소화', exact: true }).click()
@@ -140,8 +145,7 @@ test('운영 CSP 아래 로그인 전후 태그 하나와 쿠키 연결을 유�
     expect(sessionRequests.length).toBeGreaterThanOrEqual(2)
     expect(assetRequests).toHaveLength(1)
     expect(assetRequests[0].pathname).toBe('/api/ai/assets/widget.js')
-    expect([...assetRequests[0].searchParams.entries()]).toEqual([['v', '1.0.6']])
-    expect(createHash('sha256').update(widgetBytes).digest('hex')).toBe(widgetSha256)
+    expect([...assetRequests[0].searchParams.entries()]).toEqual([['v', version]])
     expect(errors).toEqual([])
     // 같은 origin의 두 실제 SPA에서 최소화 중 통지와 서버 로그아웃 실패를 함께 확인한다.
     const other = await context.newPage()
